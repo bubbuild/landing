@@ -307,7 +307,6 @@ class Runtime:
                                 self.tasks.output(action_id, output)
                         if stream.error is not None:
                             raise stream.error  # noqa: TRY301 -- persist the failed task at this boundary.
-                state.pop("landing_llm_call", None)
                 decision = None
                 if request.mode == "gatekeeper":
                     decision = (
@@ -319,6 +318,7 @@ class Runtime:
                     self.tasks.output(action_id, output, decision)
                     message = "The model returned empty output."
                     raise RuntimeError(message)  # noqa: TRY301 -- persist the failed task at this boundary.
+                state.pop("landing_llm_call", None)
                 if not state.get("landing_tool_failed") and (reason := state.get("landing_no_update")):
                     self.tasks.event(action_id, "issue.unchanged", {"reason": reason})
                 if request.mode == "gatekeeper" and checks_failed(checks):

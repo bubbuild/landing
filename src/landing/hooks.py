@@ -14,6 +14,7 @@ from bub.core.tools import ToolContext, content_result, result_content
 from bub.envelope import field_of
 from bub.errors import BubError
 from bub.turn import TurnState
+from pydantic import ValidationError
 
 from landing.database import open_database, own_database
 
@@ -65,6 +66,7 @@ class LandingHooks:
     async def after_tool_call(self, call: ToolCall, result: ToolCallResult, state: TurnState) -> None:
         if result.error is not None:
             state["landing_tool_failed"] = True
+            self._record_tool_error_diagnostic(call, result.error, state)
         context = call.context
         if context is None or context.code_mode or context.command:
             return
@@ -87,6 +89,29 @@ class LandingHooks:
         if bounded != text:
             media = [part for part in content if not isinstance(part, str)]
             result.result = content_result([bounded, *media]) if media else bounded
+
+    @staticmethod
+    def _record_tool_error_diagnostic(call: ToolCall, error: Exception, state: TurnState) -> None:
+        if not isinstance(error, BubError) or not isinstance(last_call := state.get("landing_llm_call"), dict):
+            return
+        known = call.tool in state.get("_runtime_tool_names", ())
+        tool_name = call.tool if known else "unknown"
+        if isinstance(error.details, dict) and "truncated" in error.details:
+            entry: dict[str, object] = {
+                "tool": tool_name,
+                "code": error.kind.value,
+                "message": error.message if known else "Tool arguments could not be used.",
+                "truncated": bool(error.details["truncated"]),
+            }
+        elif isinstance(error.__cause__, ValidationError):
+            entry = {
+                "tool": tool_name,
+                "code": error.kind.value,
+                "validation_errors": [item["type"] for item in error.__cause__.errors(include_input=False)],
+            }
+        else:
+            return
+        last_call.setdefault("tool_errors", []).append(entry)
 
     @hookimpl
     def after_llm_call(self, request, result, state) -> None:
