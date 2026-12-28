@@ -268,7 +268,8 @@ def test_bump_keeps_edits_and_result_when_required_check_fails(tmp_path, model, 
     assert (tmp_path / "version.txt").read_text() == "2"
 
 
-def test_malformed_tool_call_leaves_inspectable_diagnostics_without_arguments(tmp_path, model, capsys):
+def test_malformed_tool_call_leaves_inspectable_diagnostics_without_arguments(tmp_path, model, monkeypatch, capsys):
+    monkeypatch.setenv("LANDING_MAX_STEPS", "1")
     responses, _ = model
     response = completion(tool="bash", arguments={"command": "unused"})
     response.choices[0].message.tool_calls[0].function.arguments = '{"command": "sensitive-task-value"'
@@ -278,7 +279,31 @@ def test_malformed_tool_call_leaves_inspectable_diagnostics_without_arguments(tm
     action = json.loads(capsys.readouterr().out)
     assert action["status"] == "failed"
     assert action["decision"] is None
+    assert action["error"]["message"] == "max_steps_reached=1"
     assert main(["--db", database, "action", "logs", action["id"]]) == 0
     diagnostic = capsys.readouterr().out
-    assert "Expected a function tool call with JSON object arguments" in diagnostic
+    assert "model.failure" in diagnostic
+    assert "invalid_input" in diagnostic
+    assert "not valid JSON" in diagnostic
+    assert "bash" in diagnostic
+    assert "sensitive-task-value" not in diagnostic
+
+
+def test_malformed_tool_call_can_recover_on_retry_without_leaking_arguments(tmp_path, model, capsys):
+    responses, requests = model
+    malformed = completion(tool="bash", arguments={"command": "unused"})
+    malformed.choices[0].message.tool_calls[0].function.arguments = '{"command": "sensitive-task-value"'
+    responses.extend([
+        malformed,
+        completion(tool="decide", arguments={"decision": "allow"}),
+        completion("Looks good."),
+    ])
+    database = str(tmp_path / "landing.sqlite3")
+    assert main(["--db", database, "review", "Review the candidate.", "--json"]) == 0
+    action = json.loads(capsys.readouterr().out)
+    assert action["status"] == "completed"
+    assert action["decision"] == "allow"
+    assert "not valid JSON" in json.dumps(requests[1]["messages"])
+    assert main(["--db", database, "action", "logs", action["id"]]) == 0
+    diagnostic = capsys.readouterr().out
     assert "sensitive-task-value" not in diagnostic
